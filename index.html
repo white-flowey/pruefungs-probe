@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="probe-quelle" content="netz">
+<title>Prüfungs-Probe</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Probe">
+<style>
+  :root { --bg:#f3f5f8; --card:#fff; --ink:#1a2030; --muted:#5b6476; --line:#d8dde6; --accent:#2747b0; --ok:#1d7a4b; --bad:#b3302a; --warn:#9a6400; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#11141b; --card:#1a1e28; --ink:#e6e9f0; --muted:#9ba3b4; --line:#2b3140; --accent:#8fa8ff; --ok:#5fd097; --bad:#ff7d73; --warn:#f0b54a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 -apple-system, system-ui, sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 32px max(16px, env(safe-area-inset-left)); }
+  main { max-width: 720px; margin: 0 auto; display: grid; gap: 14px; }
+  h1 { font-size: 1.4rem; margin: 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; display:grid; gap:8px; }
+  .row { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .row span:first-child { color:var(--muted); }
+  .gross { font-size:1.25rem; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:600; } .warn { color:var(--warn); font-weight:600; }
+  input { width:100%; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); }
+  button { font:inherit; font-weight:600; padding:10px 14px; border-radius:10px; border:1px solid var(--accent); background:var(--accent); color:#fff; }
+  button.ghost { background:transparent; color:var(--accent); }
+  .btns { display:flex; gap:8px; flex-wrap:wrap; }
+  #log { font:12px/1.5 ui-monospace, Menlo, monospace; max-height: 260px; overflow:auto; white-space:pre-wrap; margin:0; }
+  small { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Prüfungs-Probe</h1>
+  <small>Testseite für Offline-Betrieb und Sperr-Verhalten (Classroom). Keine Prüfung, keine Personendaten.</small>
+
+  <section class="card">
+    <div class="row gross"><span>Geladen aus</span><b id="quelle"></b></div>
+    <div class="row gross"><span>Speicher-Nr. dieser Umgebung</span><b id="umgebung"></b></div>
+    <div class="row"><span>Offline-Speicher (Service Worker)</span><b id="sw">prüfe …</b></div>
+    <div class="row"><span>Internet (echter Test)</span><b id="internet">prüfe …</b></div>
+    <div class="row"><span>Zugang aus Adresse (#zugang=…)</span><b id="zugang"></b></div>
+    <div class="row"><span>Anzeigemodus</span><b id="mode"></b></div>
+    <div class="row"><span>Adresse</span><b id="origin" style="word-break:break-all"></b></div>
+    <div class="btns">
+      <button id="reload">Seite neu laden</button>
+      <button id="nettest" class="ghost">Internet testen</button>
+      <button id="loeschen" class="ghost">Speicher dieser Umgebung löschen</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <label for="server"><b>Pi-Adresse (Station 4)</b></label>
+    <input id="server" type="url" placeholder="https://leichte-schule.flo-wiethof.de">
+    <div class="btns"><button id="ping" class="ghost">Pi testen</button></div>
+    <div class="row"><span>Ergebnis</span><b id="pingres">noch nicht getestet</b></div>
+  </section>
+
+  <section class="card">
+    <div class="row"><b>Ereignisprotokoll</b><small>bleibt nach Neuladen erhalten</small></div>
+    <pre id="log"></pre>
+    <div class="btns"><button id="clear" class="ghost">Protokoll leeren</button></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('localStorage gesperrt', e); } }
+};
+const jetzt = () => new Date().toLocaleString('de-DE', { hour12: false });
+
+let events = store.get('probe-log', []);
+function log(type, detail = '') {
+  events.push(`${new Date().toLocaleTimeString('de-DE', { hour12: false })}  ${type}${detail ? '  ' + detail : ''}`);
+  if (events.length > 500) events = events.slice(-500);
+  store.set('probe-log', events);
+  $('log').textContent = events.slice().reverse().join('\n');
+}
+
+// Woher kam diese Seite? Der Service Worker stempelt seine Kopie beim Speichern.
+const [art, gespeichert, nr] = document.querySelector('meta[name="probe-quelle"]').content.split('|');
+const quelle = art === 'speicher' ? `Speicher Nr. ${nr} (gespeichert ${gespeichert})` : 'Netz';
+$('quelle').innerHTML = art === 'speicher' ? `<span class="ok">Speicher Nr. ${nr}</span> <small>gespeichert ${gespeichert}</small>`
+                                           : '<span class="warn">Netz</span>';
+
+// Eigene Nummer je Speicher-Umgebung (Safari, Guided Browser, Home-Bildschirm-App …).
+let umgebung = store.get('probe-umgebung', null);
+if (!umgebung) { umgebung = { nr: Math.random().toString(36).slice(2, 6).toUpperCase(), seit: jetzt() }; store.set('probe-umgebung', umgebung); }
+$('umgebung').innerHTML = `${umgebung.nr} <small>seit ${umgebung.seit}</small>`;
+
+const zugang = new URLSearchParams(location.hash.slice(1)).get('zugang');
+$('zugang').innerHTML = zugang ? `<span class="ok">${zugang.replace(/[<>&"]/g, '')}</span>` : '<small>keiner</small>';
+
+function mode() {
+  if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone) return 'Home-Bildschirm-App';
+  return 'Browser (Safari / Guided Browser)';
+}
+$('mode').textContent = mode();
+$('origin').textContent = location.origin + location.pathname;
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready)
+    .then(() => { $('sw').innerHTML = '<span class="ok">offline bereit</span>'; })
+    .catch(e => { $('sw').innerHTML = `<span class="bad">Fehler: ${e.message}</span>`; log('SW-FEHLER', e.message); });
+} else {
+  $('sw').innerHTML = '<span class="bad">nicht unterstützt</span>';
+  log('SW-FEHLT');
+}
+
+// Echter Internet-Test: navigator.onLine meldet im WLAN ohne Internet trotzdem „ja“.
+async function internet() {
+  $('internet').textContent = 'prüfe …';
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    await fetch('https://www.apple.com/library/test/success.html?' + Date.now(), { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+    $('internet').innerHTML = '<span class="ok">ja</span>'; return 'ja';
+  } catch {
+    $('internet').innerHTML = '<span class="bad">nein</span>'; return 'nein';
+  } finally { clearTimeout(timer); }
+}
+
+$('server').value = store.get('probe-server', '');
+$('ping').onclick = async () => {
+  const base = $('server').value.trim().replace(/\/$/, '');
+  store.set('probe-server', base);
+  $('pingres').textContent = 'teste …';
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 5000), t0 = performance.now();
+  try {
+    const r = await fetch(base + '/ping', { cache: 'no-store', signal: ctrl.signal });
+    const ms = Math.round(performance.now() - t0);
+    $('pingres').innerHTML = `<span class="ok">erreichbar (HTTP ${r.status}, ${ms} ms)</span>`;
+    log('PI-OK', `HTTP ${r.status}, ${ms} ms`);
+  } catch (e) {
+    const msg = e.name === 'AbortError' ? 'Zeitüberschreitung' : e.message;
+    $('pingres').innerHTML = `<span class="bad">nicht erreichbar: ${msg}</span>`;
+    log('PI-FEHLER', msg);
+  } finally { clearTimeout(timer); }
+};
+
+$('reload').onclick = () => location.reload();
+$('nettest').onclick = async () => log('INTERNET', await internet());
+$('clear').onclick = () => { events = []; store.set('probe-log', events); log('PROTOKOLL-GELEERT'); };
+$('loeschen').onclick = async () => {
+  for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.unregister();
+  for (const k of await caches.keys()) await caches.delete(k);
+  localStorage.clear();
+  $('loeschen').textContent = 'gelöscht – Seite schließen';
+  $('loeschen').disabled = true;
+};
+
+document.addEventListener('visibilitychange', () => log(document.hidden ? 'APP-VERLASSEN' : 'APP-ZURÜCK'));
+window.addEventListener('error', e => log('JS-FEHLER', e.message));
+
+internet().then(net => log('GELADEN', `aus ${quelle} · Umgebung ${umgebung.nr} · ${mode()} · Internet ${net}${zugang ? ' · Zugang ' + zugang : ''}`));
+</script>
+</body>
+</html>
